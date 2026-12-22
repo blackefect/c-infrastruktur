@@ -6,7 +6,7 @@
 #
 # Ohne Klon, direkt aus dem privaten GitHub-Repository (Token mit Leserecht in /root/.github-token):
 #   curl -fsSL -H "Authorization: Bearer $(cat /root/.github-token)" \
-#     https://raw.githubusercontent.com/blackefect/c-cloud/main/deploy.sh \
+#     https://raw.githubusercontent.com/blackefect/C-Infrastruktur/main/deploy.sh \
 #     | bash -s -- --token-file /root/.github-token
 #
 # Aktualisieren (neues Image bauen, Container neu erstellen; Daten und Einstellungen bleiben):
@@ -21,7 +21,7 @@
 #   --https-port N       HTTPS-Port auf dem Docker-Host (Standard: 443)
 #   --http-port N        HTTP-Port für die Weiterleitung (Standard: 80, 0 = aus)
 #   --dir DIR            Installationsverzeichnis für docker-compose.yml/.env (Standard: /opt/pve-cloud)
-#   --repo OWNER/NAME    GitHub-Repository (Standard: blackefect/c-cloud oder $PVE_CLOUD_REPO)
+#   --repo OWNER/NAME    GitHub-Repository (Standard: blackefect/C-Infrastruktur oder $PVE_CLOUD_REPO)
 #   --ref NAME           Branch oder Tag (Standard: main)
 #   --token-file DATEI   Fine-grained Token (nur dieses Repository, „Contents: Read-only“); alternativ $GITHUB_TOKEN
 #   --ssh-key DATEI      SSH-Schlüssel, der im Repository als Deploy Key eingetragen ist (braucht git)
@@ -31,7 +31,7 @@
 # executed – important for "curl … | bash", where stdin is the script itself.
 main() {
   set -euo pipefail
-  local REPO="${PVE_CLOUD_REPO:-blackefect/c-cloud}" REF=main TOKEN_FILE="" SSH_KEY="" LOCAL=0
+  local REPO="${PVE_CLOUD_REPO:-blackefect/C-Infrastruktur}" REF=main TOKEN_FILE="" SSH_KEY="" LOCAL=0
   local UPDATE=0 BIND="" HTTPS_PORT=443 HTTP_PORT=80 DIR=/opt/pve-cloud
   die() { echo "FEHLER: $*" >&2; exit 1; }
   info() { echo "==> $*"; }

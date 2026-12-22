@@ -113,17 +113,40 @@ def token_header(tokenid, secret):
     return "PVEAPIToken=%s=%s" % (tokenid, secret)
 
 
-def request(host, port, fingerprint, method, path, params=None, auth=None, cookie=None, csrf=None,
-            timeout=30, client_ip=None):
-    """One API call. `path` is relative to /api2/json. Returns `data`.
+def exchange(host, port, fingerprint, method, url, body=None, headers=None, timeout=30):
+    """One pinned HTTPS request. Returns (status, reason, JSON object of the answer or {}).
 
     Status 502 means that the request may be repeated on another endpoint: it was either not
     sent at all or only reads. A write whose answer got lost is reported as 504 instead.
     """
+    conn = PinnedHTTPSConnection(host, port, fingerprint, timeout)
+    sent = False
+    try:
+        conn.connect()
+        sent = True
+        conn.request(method, url, body=body, headers=dict(headers or {}, Accept="application/json"))
+        resp = conn.getresponse()
+        raw = resp.read()
+    except (OSError, http.client.HTTPException) as exc:
+        if sent and method != "GET":
+            raise PveError(504, "Keine Antwort von %s:%s (%s)" % (host, port, exc)) from exc
+        raise PveError(502, "%s:%s nicht erreichbar (%s)" % (host, port, exc)) from exc
+    finally:
+        conn.close()
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        payload = None
+    return resp.status, resp.reason, payload if isinstance(payload, dict) else {}
+
+
+def request(host, port, fingerprint, method, path, params=None, auth=None, cookie=None, csrf=None,
+            timeout=30, client_ip=None):
+    """One API call. `path` is relative to /api2/json. Returns `data`; errors as in exchange()."""
     query = encode_params(params)
     url = "/api2/json" + path
     body = None
-    headers = {"Accept": "application/json"}
+    headers = {}
     if method in ("GET", "DELETE"):
         if query:
             url += ("&" if "?" in url else "?") + query
@@ -138,28 +161,9 @@ def request(host, port, fingerprint, method, path, params=None, auth=None, cooki
         headers["CSRFPreventionToken"] = csrf
     if client_ip:
         headers["X-Forwarded-For"] = client_ip
-    conn = PinnedHTTPSConnection(host, port, fingerprint, timeout)
-    sent = False
-    try:
-        conn.connect()
-        sent = True
-        conn.request(method, url, body=body, headers=headers)
-        resp = conn.getresponse()
-        raw = resp.read()
-    except (OSError, http.client.HTTPException) as exc:
-        if sent and method != "GET":
-            raise PveError(504, "Keine Antwort von %s:%s (%s)" % (host, port, exc)) from exc
-        raise PveError(502, "%s:%s nicht erreichbar (%s)" % (host, port, exc)) from exc
-    finally:
-        conn.close()
-    try:
-        payload = json.loads(raw)
-    except ValueError:
-        payload = None
-    if not isinstance(payload, dict):
-        payload = {}
-    if resp.status >= 400:
-        raise PveError(resp.status, payload.get("message") or resp.reason, payload.get("errors"))
+    status, reason, payload = exchange(host, port, fingerprint, method, url, body, headers, timeout)
+    if status >= 400:
+        raise PveError(status, payload.get("message") or reason, payload.get("errors"))
     return payload.get("data")
 
 

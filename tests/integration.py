@@ -14,7 +14,9 @@ STATE = tempfile.mkdtemp()
 os.environ.update(PVE_CLOUD_CONFIG=os.path.join(STATE, "none.json"), PVE_CLOUD_STATE_DIR=STATE,
                   PVE_CLOUD_CERT=os.path.join(STATE, "tls", "cert.pem"), PVE_CLOUD_KEY=os.path.join(STATE, "tls", "key.pem"))
 
+import fakepfsense  # noqa: E402
 import fakepve  # noqa: E402
+import pfsense  # noqa: E402
 import pve  # noqa: E402
 import server  # noqa: E402
 
@@ -77,6 +79,152 @@ def add_host(client, fake, name):
         "auth": {"type": "password", "username": "root@pam", "password": "root-password"}})
     assert status == 200, data
     return data
+
+
+def firewalls(check, admin, tenant):
+    """The pfSense integration against a simulated firewall."""
+    pf = fakepfsense.FakePfsense()
+    form = {"name": "Rand", "host": "127.0.0.1", "port": pf.port, "fingerprint": pf.fingerprint, "key": pf.KEY}
+    status, msg = admin("POST", "/cloud/pfsense", dict(form, key="f" * 32))
+    check("pfsense wrong key", status == 409 and "API-Schlüssel" in msg and admin("GET", "/cloud/pfsense") == (200, []))
+    check("pfsense pinned certificate", admin("POST", "/cloud/pfsense", dict(form, fingerprint="00" * 32))[0] == 495)
+    check("pfsense invalid input", [admin("POST", "/cloud/pfsense", dict(form, **bad))[0] for bad in
+                                    ({"host": "a/b"}, {"port": "x"}, {"port": 70000}, {"key": "kurz"}, {"key": "a\r\nX: 1" + "b" * 20})] == [400] * 5)
+    status, row = admin("POST", "/cloud/pfsense", form)
+    check("pfsense added", status == 200 and row["version"] == "2.8.1-RELEASE" and admin("POST", "/cloud/pfsense", form)[0] == 409)
+    check("pfsense key stays on the server", pf.KEY not in json.dumps(admin("GET", "/cloud/pfsense")[1]) and "key" not in row)
+    base = "/cloud/pfsense/" + row["id"]
+    check("pfsense only for administrators", {tenant(*c)[0] for c in (
+        ("GET", "/cloud/pfsense"), ("GET", base + "/rules"), ("POST", base + "/rules", {}), ("POST", base + "/apply", {"groups": ["firewall"]}),
+        ("PUT", base, {}), ("DELETE", base))} == {403})
+    check("pfsense unknown", {admin("GET", p)[0] for p in ("/cloud/pfsense/abc/rules", base + "/diagnostics", base + "/x")} == {404}
+          and admin("POST", base + "/leases", {"values": {}})[0] == 404)
+
+    def rows(name, key="descr"):
+        return {r[key]: r for r in admin("GET", "%s/%s" % (base, name))[1]}
+
+    def ref(row, **more):
+        return dict({k: row[k] for k in ("id", "parent_id", "rev") if k in row}, **more)
+
+    def order():
+        return [r["descr"] for r in pf.rules]
+
+    over = admin("GET", base + "/overview")[1]
+    check("pfsense overview", admin("GET", base + "/pending")[1] == [] and over["errors"] == {} and over["states"]["currentstates"] == 1234 and len(over["gateways"]) == 2)
+    pf.denied = {"/status/services", "/services/dhcp_server/apply"}
+    over = admin("GET", base + "/overview")[1]
+    check("pfsense partial rights", "Berechtigung" in over["errors"]["services"] and "services" not in over and over["system"])
+    pf.denied = set()
+
+    # rules: create, order, change, conflicts, apply
+    values = {"type": "pass", "interface": ["LAN"], "ipprotocol": "inet", "protocol": "udp", "source": "LAN", "source_port": None, "destination": "any",
+              "destination_port": "123", "descr": "Zeit", "disabled": False, "log": True}
+    check("pfsense rule", admin("POST", base + "/rules", {"values": dict(values, apply=True, id=0, tracker=5), "top": True}) == (200, {"changed": True}))
+    call = pf.calls[-1]
+    check("pfsense sends only known fields", call[:2] == ("POST", "/firewall/rule") and not {"apply", "id", "tracker"} & set(call[2]) and call[2]["log"] is True)
+    check("pfsense new rule on top", order() == ["Web", "Zeit", "Verwaltung", "LAN darf alles", "DNS sperren", "Quarantäne"])
+    for move, expected in (("down", "Web,Verwaltung,Zeit,LAN darf alles,DNS sperren"), ("bottom", "Web,Verwaltung,LAN darf alles,DNS sperren,Zeit"),
+                           ("up", "Web,Verwaltung,LAN darf alles,Zeit,DNS sperren"), ("top", "Web,Zeit,Verwaltung,LAN darf alles,DNS sperren")):
+        status, _ = admin("PUT", base + "/rules", ref(rows("rules")["Zeit"], move=move))
+        check("pfsense move " + move, status == 200 and order()[:5] == expected.split(","))
+    check("pfsense move past the end", admin("PUT", base + "/rules", ref(rows("rules")["Zeit"], move="up"))[0] == 400
+          and admin("PUT", base + "/rules", ref(rows("rules")["Web"], move="down"))[0] == 400)
+    old = rows("rules")
+    check("pfsense nothing to change", admin("PUT", base + "/rules", ref(old["Zeit"], values=values)) == (200, {"changed": False}))
+    check("pfsense only changes are sent", admin("PUT", base + "/rules", ref(old["Zeit"], values=dict(values, disabled=True)))[0] == 200
+          and pf.calls[-1][2] == {"id": old["Zeit"]["id"], "disabled": True})
+    status, msg = admin("DELETE", base + "/rules", ref(old["Zeit"]))
+    check("pfsense detects foreign changes", status == 409 and "neu laden" in msg and len(pf.rules) == 6)
+    pf.rules.insert(0, dict(pf.rules[0], descr="Von anderer Hand", tracker=1))
+    check("pfsense finds moved objects", admin("DELETE", base + "/rules", ref(old["DNS sperren"]))[0] == 200 and "DNS sperren" not in order())
+    check("pfsense type errors are explained", "destination_port" in admin("POST", base + "/rules", {"values": dict(values, destination_port="abc")})[1])
+    check("pfsense pending", admin("GET", base + "/pending")[1] == ["firewall"] and pf.live != pf.rules)
+    check("pfsense applied", admin("POST", base + "/apply", {"groups": ["firewall"]})[0] == 200 and pf.live == pf.rules
+          and pf.calls[-2][2] == {"async": False} and admin("GET", base + "/pending")[1] == [])
+    check("pfsense apply checks the area", [admin("POST", base + "/apply", {"groups": g})[0] for g in ([], ["x"], "firewall", [{}], None)] == [400] * 5)
+
+    # NAT and aliases
+    nat = {"interface": "WAN", "ipprotocol": "inet", "protocol": "tcp", "source": "any", "destination": "WAN:ip", "destination_port": "8443",
+           "target": "10.0.0.50", "local_port": "443", "descr": "Shop", "associated_rule_id": "new"}
+    check("pfsense forward", admin("POST", base + "/forwards", {"values": nat})[0] == 200 and pf.rules[-1]["destination"] == "10.0.0.50")
+    check("pfsense forward order", admin("POST", base + "/forwards", {"values": dict(nat, interface="LAN", descr="Oben", associated_rule_id=""), "top": True})[0] == 200
+          and admin("PUT", base + "/forwards", ref(rows("forwards")["Shop"], move="up"))[0] == 200 and [f["descr"] for f in pf.forwards] == ["Shop", "Oben"])
+    check("pfsense forward changed", admin("PUT", base + "/forwards", ref(rows("forwards")["Shop"], values={"target": "10.0.0.51"}))[0] == 200
+          and pf.rules[-1]["destination"] == "10.0.0.51")
+    row = rows("forwards")["Shop"]
+    check("pfsense forward removed with its rule", admin("DELETE", base + "/forwards", ref(row))[0] == 200 and pf.rules[-1]["associated_rule_id"] is None)
+    alias = rows("aliases", "name")["webserver"]
+    check("pfsense alias changed", admin("PUT", base + "/aliases", ref(alias, values={"address": ["10.0.0.50"], "detail": ["eins"]}))[0] == 200
+          and pf.aliases[0]["address"] == ["10.0.0.50"])
+    status, msg = admin("DELETE", base + "/aliases", ref(rows("aliases", "name")["webserver"]))
+    check("pfsense alias in use", status == 409 and "Regel „Web“" in msg and len(pf.aliases) == 2)
+    check("pfsense alias", admin("POST", base + "/aliases", {"values": {"name": "alle", "type": "host", "address": ["webserver"]}})[0] == 200)
+    pf.outbound = [{"id": 0, "source": "!alle", "descr": "Server"}]
+    check("pfsense alias in use elsewhere", "Ausgehendes NAT „Server“" in admin("DELETE", base + "/aliases", ref(rows("aliases", "name")["alle"]))[1]
+          and admin("PUT", base + "/aliases", ref(rows("aliases", "name")["webserver"], values={"type": "port"}))[0] == 409)
+    pf.outbound = []
+    check("pfsense alias removed", admin("DELETE", base + "/aliases", ref(rows("aliases", "name")["alle"]))[0] == 200 and len(pf.aliases) == 2)
+
+    # interfaces, DHCP, DNS
+    check("pfsense vlan and interface", admin("POST", base + "/vlans", {"values": {"if": "em1", "tag": 30, "descr": "Gäste"}})[0] == 200
+          and admin("POST", base + "/interfaces", {"values": {"if": "em1.30", "descr": "GAESTE", "enable": True, "typev4": "static", "ipaddr": "10.30.0.1", "subnet": 24}})[0] == 200)
+    wan = dict(pf.interfaces["wan"])
+    for dial in ({"typev4": "none", "ipaddr": "pppoe"}, {"if": "pppoe0", "typev4": "none", "ipaddr": None}):
+        pf.interfaces["wan"].update(dial)
+        check("pfsense keeps dial-in data", admin("PUT", base + "/interfaces", ref(rows("interfaces", "id")["wan"], values={"mtu": 1492}))[0] == 409)
+    pf.interfaces["wan"] = wan
+    check("pfsense interface changed", admin("PUT", base + "/interfaces", ref(rows("interfaces", "id")["wan"], values={"typev4": "dhcp", "ipaddr": "dhcp"}))[0] == 200
+          and pf.interfaces["wan"]["ipaddr"] == "dhcp" and pf.interfaces["wan"]["subnet"] is None)
+    vlan = rows("vlans")["Gäste"]
+    check("pfsense vlan in use", admin("DELETE", base + "/vlans", ref(vlan)) == (409, "Wird noch verwendet: Schnittstelle „GAESTE“")
+          and admin("PUT", base + "/vlans", ref(vlan, values={"tag": 31}))[0] == 409 and admin("PUT", base + "/vlans", ref(vlan, values={"descr": "Gäste"}))[0] == 200)
+    check("pfsense interface names", {r["id"]: r["ref"] for r in admin("GET", base + "/interfaces")[1]} == {"wan": "WAN", "lan": "LAN", "opt1": "KUNDEN", "opt2": "GAESTE"})
+    pf.represent = "id"
+    check("pfsense interface ids", {r["ref"] for r in admin("GET", base + "/interfaces")[1]} == {"wan", "lan", "opt1", "opt2"})
+    pf.represent = "descr"
+    dhcp = {"interface": "GAESTE", "enable": True, "range_from": "10.30.0.100", "range_to": "10.30.0.200"}
+    check("pfsense dhcp server", admin("POST", base + "/dhcp", {"values": dhcp})[0] == 200 and "staticmap" not in rows("dhcp", "id")["opt2"])
+    for parent, last in (("lan", 21), ("lan", 20), ("opt2", 20)):
+        values = {"mac": "bc:24:11:00:00:%02x" % (last + (parent == "opt2")), "ipaddr": "10.0.0.%d" % last, "hostname": "vm%d" % last}
+        status, _ = admin("POST", base + "/mappings", {"parent_id": parent, "values": values})
+        check("pfsense reservation %s %d" % (parent, last), status == 200)
+    maps = [m for m in admin("GET", base + "/mappings")[1] if m["hostname"] == "vm20"]
+    check("pfsense reservations keep their server", sorted(m["parent_id"] for m in maps) == ["lan", "opt2"]
+          and admin("DELETE", base + "/mappings", ref(next(m for m in maps if m["parent_id"] == "opt2")))[0] == 200
+          and [len(pf.dhcp[i]["staticmap"]) for i in ("lan", "opt2")] == [2, 0])
+    check("pfsense reservation of unknown server", admin("POST", base + "/mappings", {"parent_id": "opt9", "values": {"mac": "x"}})[0] == 404)
+    check("pfsense dns", admin("POST", base + "/hosts", {"values": {"host": "shop", "domain": "intern.test", "ip": ["10.0.0.50"]}})[0] == 200)
+    check("pfsense pending areas", admin("GET", base + "/pending")[1] == ["interfaces", "firewall", "dhcp", "dns"])
+    pf.applied.clear()
+    check("pfsense apply everything in order", admin("POST", base + "/apply", {"groups": ["dns", "dhcp", "firewall", "interfaces"]})[0] == 200
+          and pf.applied == ["/interface/apply", "/firewall/apply", "/services/dhcp_server/apply", "/services/dns_resolver/apply"]
+          and admin("GET", base + "/pending")[1] == [])
+    check("pfsense interface removed", admin("DELETE", base + "/interfaces", ref(rows("interfaces")["GAESTE"]))[0] == 200
+          and admin("DELETE", base + "/interfaces", ref(rows("interfaces")["WAN"]))[0] == 400
+          and admin("GET", base + "/pending")[1] == ["firewall"])
+
+    # services: two of them share the name
+    office = rows("services", "description")["OpenVPN server: Notfall"]
+    check("pfsense service", admin("POST", base + "/services", ref(office, action="start"))[0] == 200 and pf.actions == [("OpenVPN server: Notfall", "start")])
+    check("pfsense service action", admin("POST", base + "/services", ref(office, action="kill"))[0] == 400)
+
+    # a rejected key is not tried again and again (pfSense would block the address)
+    pf.KEY = "e" * 32
+    denied = [admin("GET", base + "/rules")[0] for _ in range(3)]
+    check("pfsense rejected key", denied == [409] * 3 and sum(c[0] == "DENIED" for c in pf.calls) == 2 and admin("GET", "/cloud/account")[0] == 200)
+    check("pfsense new key", admin("PUT", base, {"key": pf.KEY, "name": "Neu"})[1]["name"] == "Neu" and admin("GET", base + "/rules")[0] == 200)
+    check("pfsense keeps the key", admin("PUT", base, {"name": "Rand 2"})[0] == 200 and admin("GET", base + "/pending")[1] == ["firewall"])
+
+    # the firewall locks the appliance out
+    entries = pfsense.Pfsense(server.Handler.inv.secrets)
+    pf.stop()
+    try:
+        entries._wait_for(entries.entry(base.rsplit("/", 1)[1]), attempts=2, pause=0.01)
+        status = None
+    except pve.PveError as exc:
+        status = exc.status
+    check("pfsense unreachable", status == 504 and admin("GET", base + "/rules")[0] == 502)
+    return base
 
 
 def run(check):
@@ -263,10 +411,14 @@ def run(check):
         status = exc.status
     check("unreachable", status in (502, 504))
 
+    pfsense_base = firewalls(check, admin, eva)
+
     # ---- backup of the configuration, removal of a host
     status, data = admin("POST", "/cloud/appliance/export", {"password": "Admin-Pass-1", "passphrase": "geheimes-kennwort"})
     files = server.appliance_mod.read_backup(server.base64.b64decode(data["data"]), "geheimes-kennwort")[1] if status == 200 else {}
     check("backup is complete", set(files) >= {"instance.key", "secrets.json", "connections.json", "tenants.json", "instance-folders.json"})
+    check("backup contains pfsense", len(json.loads(files["secrets.json"]).get("pfsense", {})) == 1)
+    check("pfsense removed", admin("DELETE", pfsense_base)[0] == 200 and admin("GET", "/cloud/pfsense")[1] == [] and admin("DELETE", pfsense_base)[0] == 404)
     check("export needs the password", admin("POST", "/cloud/appliance/export", {"password": "x", "passphrase": "geheimes-kennwort"})[0] == 403)
     log = admin("DELETE", "/cloud/connections/beta")[1]["log"]
     check("host removed cleanly", log[-1] == "Dienstkonto appliance@pvecloud entfernt" and set(px2.users) == {"root@pam"}

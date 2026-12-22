@@ -10,8 +10,9 @@ erfolgen beim ersten Start im Einrichtungsassistenten der Weboberfläche.
                           ├─ SSO: eigene Benutzer, Gruppen, Rollen, Berechtigungen, TOTP
                           ├─ Inventar: Verbindungen (Cluster / Einzelhost), Cache, Platzierung
                           ├─ API-Gateway /api2/json/* ──▶ Host-API mit Token des Benutzers
-                          └─ Synchronisation ──────────▶ Realm, Benutzer, Gruppen, Rollen, ACLs
-                                                          auf jedem verbundenen Host/Cluster
+                          ├─ Synchronisation ──────────▶ Realm, Benutzer, Gruppen, Rollen, ACLs
+                          │                               auf jedem verbundenen Host/Cluster
+                          └─ pfSense ──────────────────▶ REST-API mit API-Schlüssel (/api/v2)
 ```
 
 ## Begriffe
@@ -129,6 +130,33 @@ Speicherbereinigung und trägt einen Datastore als Speicher auf den verbundenen 
 lassen sich Sicherungen auch auf einem anderen Cluster wiederherstellen. Das Token bleibt in
 `secrets.json` und wird nie an den Browser gegeben.
 
+## pfSense
+
+`pfsense.py` spricht mit der REST-API des Pakets pfSense-pkg-RESTAPI. Adresse, Fingerabdruck und
+API-Schlüssel stehen in `secrets.json` (und damit in der Konfigurationssicherung); der Schlüssel
+wird nie an den Browser gegeben.
+
+| Route | |
+|---|---|
+| `GET, POST /cloud/pfsense`, `PUT, DELETE …/<id>` | Firewalls auflisten, eintragen, ändern, entfernen |
+| `GET …/<id>/overview`, `…/pending` | Zustand; Bereiche mit nicht angewendeten Änderungen |
+| `GET, POST, PUT, DELETE …/<id>/<art>` | Objekte: `rules`, `forwards`, `aliases`, `interfaces`, `vlans`, `dhcp`, `mappings`, `hosts` |
+| `POST …/<id>/apply`, `POST …/<id>/services` | Änderungen anwenden; Dienst starten, stoppen, neu starten |
+
+* **Nur bekannte Felder**: `KINDS` legt je Art fest, was gelesen und geschrieben wird. Steuerfelder der
+  REST-API (`apply`, `append`, `placement` …) kann der Browser nicht setzen.
+* **Keine Verwechslung**: Die REST-API nummeriert Objekte nach ihrer Position. Jede Zeile trägt deshalb
+  `rev`, einen Hash ihres Inhalts. Vor jeder Änderung liest die Appliance die Liste neu und sucht das
+  Objekt mit diesem Inhalt; fehlt es oder ist es nicht eindeutig, bricht sie mit 409 ab. Gesendet
+  werden nur geänderte Felder.
+* **Sperren**, die der REST-API fehlen: Aliase und VLANs, die noch verwendet werden, bleiben erhalten;
+  Einwahlverbindungen werden nicht verändert, weil sonst ihre Zugangsdaten verloren gingen.
+* **Anwenden**: pfSense meldet ausstehende Änderungen für Schnittstellen, DHCP und DNS. Bei der Firewall
+  ist das unvollständig (Regeln nie, Aliase und NAT auch nach dem Anwenden noch), daher merkt sich die
+  Appliance dort ihre eigenen Änderungen. Danach prüft sie, ob die pfSense noch erreichbar ist.
+* **Abgelehnter Schlüssel**: wird bis zur Änderung der Verbindung nicht erneut gesendet, sonst sperrt
+  der Anmeldeschutz der pfSense die Adresse der Appliance.
+
 ## Ersteinrichtung (nur beim ersten Start)
 
 1. Der Container erzeugt beim ersten Start ein selbst signiertes Zertifikat und einen
@@ -168,7 +196,7 @@ lassen sich Sicherungen auch auf einem anderen Cluster wiederherstellen. Das Tok
   settings.json        Name, Adressen, Status der Ersteinrichtung, Netzwerknamen, Wartungsmodus
   sso.json             Benutzer, Gruppen, Rollen, Berechtigungen
   connections.json     Verbindungen, Endpunkte, Fingerabdrücke
-  secrets.json         Token-Geheimnisse (0600)
+  secrets.json         Token-Geheimnisse, Backup Server und pfSense mit API-Schlüsseln (0600)
   session.key          Schlüssel für Sitzungen (0600), instance.key: Kennung der Appliance
   tenants.json, ssh-keys.json, instance-folders.json
   tls/cert.pem, key.pem  Zertifikat (über die Oberfläche änderbar)
@@ -182,6 +210,7 @@ lassen sich Sicherungen auch auf einem anderen Cluster wiederherstellen. Das Tok
 │   ├── server.py                HTTPS-Server, Routen /cloud/*, Gateway /api2/*, Konsole
 │   ├── inventory.py, pve.py     Verbindungen, Synchronisation, Platzierung; HTTP-Client mit Pinning
 │   ├── sso.py, pveroles.py      Benutzer, Gruppen, Rollen, Berechtigungen, TOTP
+│   ├── pfsense.py               pfSense-Firewalls über die REST-API
 │   ├── tenancy.py               Mandanten: Freigaben, Limits, Prüfung der Anfragen
 │   ├── appliance.py, common.py  Einstellungen, Zertifikat, Sicherung; gemeinsame Hilfen
 │   └── www/                     Oberfläche: ES-Module ohne Build-Schritt
@@ -192,5 +221,6 @@ lassen sich Sicherungen auch auf einem anderen Cluster wiederherstellen. Das Tok
 ├── deploy/register-host.sh      Einmal-Token zum Hinzufügen eines Hosts ohne Passwort
 └── tests/                       python3 -I tests/run.py: Unit-Tests (run.py) und Integrationstests
                                  (integration.py) der laufenden Appliance gegen simulierte
-                                 Proxmox-VE-Hosts und Backup Server (fakepve.py)
+                                 Proxmox-VE-Hosts, Backup Server (fakepve.py) und eine simulierte
+                                 pfSense (fakepfsense.py)
 ```

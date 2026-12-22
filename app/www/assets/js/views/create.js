@@ -7,7 +7,7 @@ import { api, cloud, waitTask, taskPath, errorText, can, context, connectionName
 import {
   hostView, resources, onlineNodes, appConfig, connectionOfNode, showTaskLog, refreshClusterTasks, tenancy, loadTenancy, myTenant, tenantById, tenantOfPool,
 } from '../store.js';
-import { buildPropString, buildQemuNet, CPU_TYPES, enc, encodeSshKeys, fmtBytes, guestName, guestUrl, isUpid, parsePropString, parseQemuNet, parseSize, parseSshKeys, sleep, sortBy, splitTags, validSshKey, volName } from '../util.js';
+import { buildPropString, buildQemuNet, CPU_TYPES, enc, encodeSshKeys, fmtBytes, guestName, guestUrl, isUpid, parsePropString, parseQemuNet, parseSize, parseSshKeys, sleep, sortBy, splitTags, validSshKey, volName, ipv4Net } from '../util.js';
 import {
   bridgeOptions, storageList, storageOptions, contentList, isoOptions, poolOptions, nextId, sshKeysControl, vmidValidator,
   splitNetChoice, netChoice, isFixedVlan, hostInterfaces, linuxVlans, ipFields, ipConfig,
@@ -45,15 +45,6 @@ function makeLoader() {
     if (!cache.has(key)) cache.set(key, fn().catch((e) => { cache.delete(key); throw e; }));
     return cache.get(key);
   };
-}
-
-/** Network address of "a.b.c.d/bits", null if it is none. */
-function ipv4Net(cidr) {
-  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/.exec(cidr || '');
-  if (!m) return null;
-  const [, a, b, c, d, bits] = m.map(Number);
-  const net = bits === 0 ? 0 : (((a << 24) | (b << 16) | (c << 8) | d) & (~0 << (32 - bits))) >>> 0;
-  return `${[24, 16, 8, 0].map((sh) => (net >>> sh) & 255).join('.')}/${bits}`;
 }
 
 /** Small drop-down inside a sentence. */

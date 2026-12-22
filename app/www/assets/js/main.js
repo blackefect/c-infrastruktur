@@ -35,6 +35,7 @@ const ROUTES = Object.entries({
   '/backups': 'backups',
   '/networks': 'network',
   '/firewall': 'firewall',
+  '/pfsense/:id?/:tab?': 'pfsense',
   '/nodes': 'nodes',
   '/node/:node/:tab?': 'nodes',
   '/tasks': 'tasks',
@@ -75,6 +76,7 @@ const NAV = [
     items: [
       { path: '/networks', label: 'Netzwerke', icon: 'network', visible: () => can('nodes', 'Sys.Audit') || can('sdn', 'SDN.Allocate') },
       { path: '/firewall', label: 'Firewall', icon: 'shield', visible: () => can('dc', 'Sys.Audit') },
+      { path: '/pfsense', label: 'pfSense', icon: 'shieldcheck', visible: () => can('appliance', 'Sys.Audit') },
     ],
   },
   {

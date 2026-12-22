@@ -26,6 +26,8 @@ class Refuse(Exception):
 class FakePve:
     """One cluster (or standalone host) that answers for all of its nodes."""
 
+    handler = None  # another request handler
+
     def __init__(self, name, nodes, cluster=False):
         self.name, self.nodes = name, list(nodes)
         self.cluster = cluster
@@ -51,7 +53,7 @@ class FakePve:
         ctx.load_cert_chain(cert, key)
         fake = self
 
-        class Bound(Handler):
+        class Bound(self.handler or Handler):
             host = fake
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Bound)

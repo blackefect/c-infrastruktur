@@ -4,6 +4,9 @@ Zentrale Verwaltung für Proxmox-VE-Hosts und -Cluster nach dem Vorbild der vCen
 Appliance – als **Docker-Container**: Self-Service-Oberfläche, eigenes Single Sign-on mit 2FA,
 Inventar über mehrere Hosts/Cluster, Platzierungsempfehlung, Migration zwischen Hosts, Mandanten.
 
+**C-Infrastruktur** ist der Fork von `c-cloud` mit direkter **pfSense-Anbindung**: Regeln,
+Portweiterleitungen, DHCP und DNS der Firewall neben den Instanzen verwalten ([Einrichtung](#pfsense)).
+
 Von außen wird **nur die IP-Adresse** vergeben – durch den Container-Host. Alle weiteren
 Einstellungen (Administrator, Name, Zertifikat, erster Proxmox-VE-Host) nimmt der
 **Einrichtungsassistent der Weboberfläche** beim ersten Start auf. Er läuft nur ein einziges Mal.
@@ -13,7 +16,7 @@ Einstellungen (Administrator, Name, Zertifikat, erster Proxmox-VE-Host) nimmt de
 ### A) Auf einem Proxmox-VE-Host – Docker-Host wird mit angelegt
 
 ```sh
-git clone git@github.com:blackefect/c-cloud.git && cd c-cloud
+git clone git@github.com:blackefect/C-Infrastruktur.git && cd C-Infrastruktur
 deploy/create-docker-host.sh --ip 172.20.40.252/24 --gw 172.20.40.1
 ```
 
@@ -26,7 +29,7 @@ Containers ist die Adresse der Appliance. Optionen: `--help`.
 Voraussetzungen: Docker mit Compose (Debian: `apt install docker.io docker-cli docker-buildx docker-compose`).
 
 ```sh
-git clone git@github.com:blackefect/c-cloud.git && cd c-cloud
+git clone git@github.com:blackefect/C-Infrastruktur.git && cd C-Infrastruktur
 ./deploy.sh
 ```
 
@@ -35,7 +38,7 @@ für nur dieses Repository, abgelegt mit `install -m 0600 /dev/stdin /root/.gith
 
 ```sh
 curl -fsSL -H "Authorization: Bearer $(cat /root/.github-token)" \
-  https://raw.githubusercontent.com/blackefect/c-cloud/main/deploy.sh \
+  https://raw.githubusercontent.com/blackefect/C-Infrastruktur/main/deploy.sh \
   | bash -s -- --token-file /root/.github-token
 ```
 
@@ -71,7 +74,7 @@ Danach erscheint der Assistent nicht mehr; alle Einstellungen lassen sich unter 
 ## Aktualisieren
 
 ```sh
-cd c-cloud && git pull && ./deploy.sh --update
+cd C-Infrastruktur && git pull && ./deploy.sh --update
 ```
 
 Das Image wird neu gebaut und der Container neu erstellt; Volume, Benutzer, Hosts und Einstellungen
@@ -109,6 +112,40 @@ angeben. Danach zeigt die Appliance Datastores, Sicherungen und Aufgaben, starte
 Speicherbereinigung und bindet Datastores als Speicher auf den Hosts ein. Sicherungen lassen sich
 so auch auf einem anderen Host oder Cluster wiederherstellen.
 
+## pfSense
+
+Die Appliance spricht mit der REST-API des Community-Pakets
+[pfSense-pkg-RESTAPI](https://github.com/pfrest/pfSense-pkg-RESTAPI) (Version 2); pfSense selbst
+bringt keine API mit. Das Paket stammt nicht von Netgate und muss **nach jedem Update der pfSense
+neu installiert werden**.
+
+1. Auf der pfSense (Diagnostics → Command Prompt oder SSH) das zur eigenen Version passende Paket
+   von der [Release-Seite](https://github.com/pfrest/pfSense-pkg-RESTAPI/releases) installieren, z. B.:
+
+   ```sh
+   pkg-static add https://github.com/pfrest/pfSense-pkg-RESTAPI/releases/latest/download/pfSense-2.8.1-pkg-RESTAPI.pkg
+   ```
+
+2. **System → REST API → Settings**: bei den Anmeldeverfahren „API Key“ erlauben. „Read Only“ darf
+   nur eingeschaltet sein, wenn die Appliance nichts ändern soll.
+3. **System → REST API → Keys**: Schlüssel erstellen. Er hat die Rechte des Benutzers, der ihn anlegt.
+4. Appliance → **pfSense → pfSense hinzufügen**: Adresse eingeben, Fingerabdruck des Zertifikats
+   vergleichen, Schlüssel eintragen.
+
+Danach lassen sich verwalten: Regeln (je Schnittstelle und übergreifend, mit Reihenfolge),
+Portweiterleitungen, Aliase, DHCP-Server und Reservierungen, DNS-Einträge, Schnittstellen und VLANs
+sowie Dienste. Änderungen werden wie in pfSense erst gespeichert und dann über **Jetzt anwenden**
+aktiv; VLANs, das Löschen einer Schnittstelle und Dienste wirken sofort.
+
+Bei einer Instanz bietet **Ressourcen → Netzwerkkarte → …** Portweiterleitung, DHCP-Reservierung und
+DNS-Eintrag an; Name, MAC- und IP-Adresse sind schon eingetragen.
+
+* Ansehen erfordert `Sys.Audit`, Ändern `Sys.Modify` auf „Gesamt“; Mandanten haben keinen Zugriff.
+* Einwahlverbindungen (PPPoE, PPTP, L2TP) kennt die REST-API nicht. Die Appliance sperrt ihre
+  Bearbeitung, damit die Zugangsdaten nicht verloren gehen.
+* Die Regel, die der Appliance selbst den Zugriff auf die pfSense erlaubt, nicht sperren. Antwortet
+  die pfSense nach dem Anwenden nicht mehr, meldet die Appliance das.
+
 ## Anmeldung und Berechtigungen (SSO)
 
 * Eigene Benutzer und Gruppen der Appliance, Passwörter mit scrypt, optional TOTP (2FA) mit
@@ -143,5 +180,6 @@ ihre eigene Oberfläche (Port 8006) erreichbar.
 
 ## Entwicklung
 
-* `python3 -I tests/run.py` – Unit- und Integrationstests (gegen simulierte Proxmox-Hosts, ohne Netz)
+* `python3 -I tests/run.py` – Unit- und Integrationstests (gegen simulierte Hosts und eine simulierte
+  pfSense, ohne Netz)
 * Architektur: `ARCHITEKTUR.md`

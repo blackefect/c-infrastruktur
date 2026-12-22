@@ -38,13 +38,14 @@ import urllib.parse
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "2.3.1"
+VERSION = "2.4.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP_DIR)  # python3 -I does not add the script directory
 
 # pylint: disable=wrong-import-position
 import appliance as appliance_mod  # noqa: E402
 import inventory as inventory_mod  # noqa: E402
+import pfsense  # noqa: E402
 import pve  # noqa: E402
 import sso as sso_mod  # noqa: E402
 import tenancy  # noqa: E402
@@ -402,7 +403,7 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 120
     disable_nagle_algorithm = True  # header and body are sent separately; otherwise 40 ms pause per answer
 
-    tls = files = limiter = keys = sso = inv = tenants = guard = settings = None
+    tls = files = limiter = keys = sso = inv = tenants = guard = settings = firewalls = None
     pool = None
     cap_cache = {}
     cap_lock = threading.Lock()
@@ -1227,6 +1228,28 @@ class Handler(BaseHTTPRequestHandler):
                 params.update({k: snap[k] for k in fields})
         return {"upid": self._pbs_call(entry, "POST", path, params)}
 
+    def h_pfsense(self, user, m, body, _q):
+        """The registered firewalls; without an id: list or add."""
+        self.need(user, *(("Sys.Audit", "Sys.Modify") if self.method == "GET" else ("Sys.Modify",)))
+        fid = m.group(1)
+        if self.method == "GET":
+            return self.firewalls.list()
+        if self.method == "DELETE":
+            return self.firewalls.remove(fid, user) or {"removed": True}
+        return self.firewalls.save(fid, body, user)
+
+    def h_pfsense_objects(self, user, m, body, _q):
+        self.need(user, *(("Sys.Audit", "Sys.Modify") if self.method == "GET" else ("Sys.Modify",)))
+        fid, name = m.groups()
+        if self.method == "GET":
+            return getattr(self.firewalls, name)(fid) if name in ("overview", "pending") else self.firewalls.rows(fid, name)
+        if self.method == "POST" and name == "apply":
+            return self.firewalls.apply(fid, body.get("groups"), user)
+        if self.method == "POST" and name == "services":
+            return self.firewalls.service(fid, body, user)
+        action = {"POST": "create", "DELETE": "delete", "PUT": "move" if "move" in body else "update"}[self.method]
+        return self.firewalls.write(fid, name, action, body, user)
+
     def h_conn_probe(self, user, _m, body, _q):
         self.need(user, "Sys.Modify")
         return self.inv.probe(body.get("host"), body.get("port") or pve.DEFAULT_PORT)
@@ -1974,6 +1997,14 @@ Handler.ROUTES = [(method, re.compile("^" + pattern + "$"), name, auth) for meth
     ("POST", "/cloud/pbs", "h_pbs_add", True),
     ("POST", "/cloud/pbs/" + SEG + "/(refresh|attach)", "h_pbs_refresh", True),
     ("DELETE", "/cloud/pbs/" + SEG, "h_pbs_delete", True),
+    ("GET", "/cloud/pfsense()", "h_pfsense", True),
+    ("POST", "/cloud/pfsense()", "h_pfsense", True),
+    ("PUT", "/cloud/pfsense/([0-9a-f]+)", "h_pfsense", True),
+    ("DELETE", "/cloud/pfsense/([0-9a-f]+)", "h_pfsense", True),
+    ("GET", "/cloud/pfsense/([0-9a-f]+)/([a-z]+)", "h_pfsense_objects", True),
+    ("POST", "/cloud/pfsense/([0-9a-f]+)/([a-z]+)", "h_pfsense_objects", True),
+    ("PUT", "/cloud/pfsense/([0-9a-f]+)/([a-z]+)", "h_pfsense_objects", True),
+    ("DELETE", "/cloud/pfsense/([0-9a-f]+)/([a-z]+)", "h_pfsense_objects", True),
     ("GET", "/cloud/connections", "h_conns", True),
     ("POST", "/cloud/connections/probe", "h_conn_probe", True),
     ("POST", "/cloud/connections", "h_conn_add", True),
@@ -2030,7 +2061,7 @@ def build(state_dir=None):
     inv = inventory_mod.Inventory(state, sso)
     sso.on_change = inv.request_sync
     inv.on_synced = Handler.clear_caps
-    Handler.sso, Handler.inv = sso, inv
+    Handler.sso, Handler.inv, Handler.firewalls = sso, inv, pfsense.Pfsense(inv.secrets)
     Handler.tenants = tenancy.TenantStore(state)
     Handler.guard = tenancy.Guard(Handler.tenants, inv, sso)
     Handler.keys = KeyStore(state)

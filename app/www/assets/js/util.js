@@ -300,6 +300,15 @@ function isCidr(v, isIp, max) {
 export const isCidr4 = (v) => isCidr(v, isIp4, 32);
 export const isCidr6 = (v) => isCidr(v, isIp6, 128);
 
+/** Network address of "a.b.c.d/bits", null if it is none. */
+export function ipv4Net(cidr) {
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/.exec(cidr || '');
+  if (!m) return null;
+  const [, a, b, c, d, bits] = m.map(Number);
+  const net = bits === 0 ? 0 : (((a << 24) | (b << 16) | (c << 8) | d) & (~0 << (32 - bits))) >>> 0;
+  return `${[24, 16, 8, 0].map((sh) => (net >>> sh) & 255).join('.')}/${bits}`;
+}
+
 export function parseSshKeys(text) {
   return String(text || '').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
 }

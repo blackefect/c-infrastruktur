@@ -637,7 +637,7 @@ export function createForm(fields, initial = {}, { onChange } = {}) {
         const input = h('input', {
           class: 'input', id, type, placeholder: f.placeholder, disabled: f.disabled, readOnly: f.readonly,
           min: f.min, max: f.max, step: f.step, autocomplete: f.autocomplete || (type === 'password' ? 'new-password' : 'off'),
-          spellcheck: 'false', inputmode: f.inputmode,
+          spellcheck: 'false', inputmode: f.inputmode, list: f.suggest && `${id}-list`,
         });
         input.value = String(init ?? '');
         input.addEventListener('input', () => changed(name));
@@ -669,6 +669,7 @@ export function createForm(fields, initial = {}, { onChange } = {}) {
         f.label, f.required ? h('span', { class: 'req', 'aria-hidden': 'true' }, '*') : null,
         f.optional ? h('span', { class: 'opt' }, '(optional)') : null) : null,
       control,
+      f.suggest ? h('datalist', { id: `${id}-list` }, f.suggest.map(([value, label]) => h('option', { value }, label))) : null,
       f.help ? h('div', { class: ['field-help', isCheck && 'check-help'] }, f.help) : null,
       entry.errEl);
     add(entry);
